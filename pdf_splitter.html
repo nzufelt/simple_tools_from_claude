@@ -78,10 +78,16 @@ main{max-width:1240px;margin:0 auto;padding:20px 16px 60px}
 .hint{color:var(--mute);margin:0 0 12px;font-size:15px}
 .pg{position:relative;margin:0 0 18px;border-radius:6px;overflow:hidden;box-shadow:0 0 0 1px var(--line);cursor:crosshair;background:#fff}
 .pg canvas{display:block;width:100%;height:auto}
-.cut{position:absolute;left:0;right:0;height:16px;transform:translateY(-50%);border:0;padding:0;background:transparent;cursor:pointer}
-.cut::before{content:"";position:absolute;left:0;right:0;top:7px;height:2px;background:var(--cut)}
-.cut span{position:absolute;right:6px;top:-4px;background:var(--cut);color:#fff;font-size:12px;font-weight:600;padding:1px 7px;border-radius:999px}
-.cut:hover::before{height:4px;top:6px}
+.cut{position:absolute;left:0;right:0;height:16px;transform:translateY(-50%);cursor:ns-resize;touch-action:none}
+.cut::before{content:"";position:absolute;left:0;right:0;top:7px;height:2px;background:var(--cut);pointer-events:none}
+.cut:hover::before,.cut.drag::before{height:4px;top:6px}
+.cut .tools{position:absolute;right:6px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:4px}
+.cut .tools span{background:var(--cut);color:#fff;font-size:12px;font-weight:600;padding:1px 7px;border-radius:999px;pointer-events:none}
+.cut button{width:30px;height:30px;display:grid;place-items:center;border:0;border-radius:50%;background:var(--cut);color:#fff;padding:0;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.cut .grab{cursor:grab;touch-action:none}
+.cut.drag .grab{cursor:grabbing}
+.cut .del{cursor:pointer;background:#fff;color:var(--cut);box-shadow:0 0 0 2px var(--cut)}
+.cut svg{width:16px;height:16px;pointer-events:none}
 .pnum{position:absolute;left:6px;color:#fff;background:var(--cut);font-size:12px;font-weight:600;padding:1px 7px;border-radius:999px;transform:translateY(4px);pointer-events:none}
 #out{position:sticky;top:12px}
 #thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
@@ -92,7 +98,7 @@ main{max-width:1240px;margin:0 auto;padding:20px 16px 60px}
   <div class="cols">
     <section>
       <h2>Original</h2>
-      <p class="hint">Red lines mark where problems split. Click a page to add one; click a red line to remove it.</p>
+      <p class="hint">Red lines mark where problems split. Click a page to add one. Drag the arrows to move a split; click × to remove it.</p>
       <div id="pages"></div>
     </section>
     <section id="out">
@@ -160,6 +166,7 @@ async function load(f) {
     wrap.append(layer);
     p.wrap = wrap; p.layer = layer;
     wrap.addEventListener('click', e => onPageClick(e, p));
+    wireCuts(p);
     $('pages').append(wrap);
     pages.push(p);
   }
@@ -253,22 +260,64 @@ function drawCuts() {
     p.layer.innerHTML = p.cuts.map((y, j) => {
       const pct = ((p.y1 - y) * S / H * 100).toFixed(3);
       n++;
-      return `<button class="cut" data-j="${j}" style="top:${pct}%" aria-label="Remove split ${n}"><span>split ${n}</span></button>`;
+      return `<div class="cut" data-j="${j}" style="top:${pct}%"><div class="tools"><span>split ${n}</span>` +
+        `<button class="grab" aria-label="Move split ${n} (arrow keys)">${ICON_MOVE}</button>` +
+        `<button class="del" aria-label="Remove split ${n}">${ICON_X}</button></div></div>`;
     }).join('');
   }
 }
+const ICON_MOVE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v12M4.5 5.5 8 2l3.5 3.5M4.5 10.5 8 14l3.5-3.5"/></svg>';
+const ICON_X = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+
+const rowAt = (p, clientY) => {
+  const r = p.wrap.getBoundingClientRect();
+  return Math.max(0, Math.min(p.cv.height, (clientY - r.top) / r.height * p.cv.height));
+};
+const commit = p => { p.cuts.sort((a, b) => b - a); drawCuts(); schedule(); };
 
 function onPageClick(e, p) {
-  if (p.rot) return;
-  const btn = e.target.closest('.cut');
-  if (btn) { p.cuts.splice(+btn.dataset.j, 1); }
-  else {
-    const r = p.wrap.getBoundingClientRect();
-    const row = (e.clientY - r.top) / r.height * p.cv.height;
-    p.cuts.push(p.y1 - row / S);
-    p.cuts.sort((a, b) => b - a);
-  }
-  drawCuts(); schedule();
+  if (p.rot || e.target.closest('.cut')) return;
+  p.cuts.push(p.y1 - rowAt(p, e.clientY) / S);
+  commit(p);
+}
+
+function wireCuts(p) {
+  p.layer.addEventListener('click', e => {
+    const del = e.target.closest('.del');
+    if (del) { e.stopPropagation(); p.cuts.splice(+del.closest('.cut').dataset.j, 1); commit(p); }
+  });
+  p.layer.addEventListener('pointerdown', e => {
+    const cut = e.target.closest('.cut');
+    if (!cut || e.target.closest('.del')) return;
+    e.preventDefault();
+    const j = +cut.dataset.j;
+    cut.classList.add('drag');
+    cut.setPointerCapture(e.pointerId);
+    const move = ev => {
+      const row = rowAt(p, ev.clientY);
+      cut.style.top = (row / p.cv.height * 100).toFixed(3) + '%';
+      p.cuts[j] = p.y1 - row / S;
+    };
+    const up = () => {
+      cut.removeEventListener('pointermove', move);
+      cut.removeEventListener('pointerup', up);
+      cut.removeEventListener('pointercancel', up);
+      commit(p);
+    };
+    cut.addEventListener('pointermove', move);
+    cut.addEventListener('pointerup', up);
+    cut.addEventListener('pointercancel', up);
+  });
+  p.layer.addEventListener('keydown', e => {
+    const g = e.target.closest('.grab');
+    if (!g || !/^Arrow(Up|Down)$/.test(e.key)) return;
+    e.preventDefault();
+    const j = +g.closest('.cut').dataset.j, step = e.shiftKey ? 18 : 3;
+    p.cuts[j] = Math.max(p.y0, Math.min(p.y1, p.cuts[j] + (e.key === 'ArrowUp' ? step : -step)));
+    const n = p.cuts[j];
+    commit(p);
+    p.layer.querySelectorAll('.cut')[p.cuts.indexOf(n)]?.querySelector('.grab')?.focus();
+  });
 }
 
 $('redetect').addEventListener('click', detect);
